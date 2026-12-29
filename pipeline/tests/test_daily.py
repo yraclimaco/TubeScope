@@ -5,11 +5,12 @@ from pathlib import Path
 import httpx
 import joblib
 import pandas as pd
+import psycopg
 import pytest
 from sklearn.dummy import DummyClassifier
 from sklearn.pipeline import Pipeline
 
-from tubescope import daily
+from tubescope import cli, daily
 from tubescope.ml import registry
 from tubescope.youtube import API_ROOT, YouTubeClient
 
@@ -81,17 +82,60 @@ def test_archived_pulls_sort_by_capture_time_across_years(tmp_path):
     ]
 
 
-def test_step_summary_renders():
-    text = daily.step_summary(
-        {
-            "captured_at": "2026-11-27T17:17:00+00:00",
-            "chart": {"row_count": 200, "chart_size": 200, "complete": True},
-            "loaded": {"videos": 200, "channels": 150},
-            "scoring": {"scored": 31},
-            "models_registered": [],
-        }
-    )
-    assert "| Chart rows | 200 of 200 |" in text and "| New videos scored | 31 |" in text
+def _save(root: Path, stamp: str, n_videos: int, chart_size: int = 3) -> Path:
+    payload = {
+        "region": "US",
+        "captured_at": f"{stamp}+00:00",
+        "chart_size": chart_size,
+        "videos": [_video(i) for i in range(n_videos)],
+        "channels": [_channel(0), _channel(1)],
+        "categories": [],
+    }
+    return daily.archive(payload, root)
+
+
+def test_fetch_saves_once_per_utc_day(tmp_path):
+    with mock_client(3) as client:
+        first = daily.fetch(client, max_videos=3, archive_root=tmp_path)
+        second = daily.fetch(client, max_videos=3, archive_root=tmp_path)
+    assert first["pulled"] and first["complete"]
+    assert second == {"pulled": False, "complete": True, "archive": first["archive"]}
+    assert len(daily.archived_pulls(tmp_path)) == 1
+
+
+def test_fetch_retries_a_day_that_only_has_a_short_chart(tmp_path):
+    _save(tmp_path, "2026-12-29T05:40:00", n_videos=1, chart_size=10)
+    now = datetime(2026, 12, 29, 12, tzinfo=UTC)
+    assert daily.saved_today(tmp_path, "US", now) is None
+    _save(tmp_path, "2026-12-29T11:40:00", n_videos=3)
+    assert daily.saved_today(tmp_path, "US", now).name == "US_2026-12-29T11-40-00Z.json.gz"
+    assert daily.saved_today(tmp_path, "US", datetime(2026, 12, 30, tzinfo=UTC)) is None
+
+
+def test_fetch_command_works_while_the_database_is_down(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:secret@db.example.test:1/none")
+    monkeypatch.setenv("YOUTUBE_API_KEY", "k")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    monkeypatch.setattr(cli, "YouTubeClient", lambda key: mock_client(3))
+    root = tmp_path / "raw"
+    assert cli.main(["fetch", "--max-videos", "3", "--archive-dir", str(root)]) == 0
+    assert len(daily.archived_pulls(root)) == 1
+    outputs = (tmp_path / "out").read_text()
+    assert "pulled=true" in outputs and "snapshot_stale=true" in outputs
+    capsys.readouterr()
+
+
+def test_sync_reports_an_outage_without_leaking_the_host(monkeypatch):
+    def refuse(url=None):
+        raise psycopg.OperationalError(
+            'connection to server at "ep-secret-host.neon.tech" failed: '
+            "ERROR: Your account or project has exceeded the quota."
+        )
+
+    monkeypatch.setattr(cli.db, "connect", refuse)
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["sync"])
+    assert "free allowance" in str(stopped.value) and "neon.tech" not in str(stopped.value)
 
 
 def _dummy_model_dir(root: Path, name: str = "chartday-dummy-1") -> Path:
@@ -130,34 +174,24 @@ def test_sync_artifacts_is_idempotent(warehouse, tmp_path):
 
 
 @pytest.mark.db
-def test_daily_run_loads_archives_and_scores(warehouse, tmp_path):
+def test_sync_loads_every_missed_day_then_nothing(warehouse, tmp_path):
     models = tmp_path / "models"
     _dummy_model_dir(models)
-    with mock_client(3) as client:
-        report = daily.run(
-            warehouse, client, max_videos=3, archive_root=tmp_path / "raw", models_dir=models
-        )
-    assert report["chart"]["complete"] and report["chart"]["row_count"] == 3
-    assert report["loaded"]["videos"] == 3
-    assert report["models_registered"] == ["chartday-dummy-1"]
-    # One day of live data: every video is left-truncated, so nothing is scorable yet.
-    assert report["scoring"]["scored"] == 0
-    assert Path(report["archived_to"]).exists()
-    source, chart_size = warehouse.execute(
-        "SELECT source, chart_size FROM core.snapshot_batch"
-    ).fetchone()
-    assert (source, chart_size) == ("youtube_api", 3)
-    freshness = warehouse.execute(
-        "SELECT live_days_total, complete_days_total FROM analytics.data_freshness"
-    ).fetchone()
-    assert freshness == (1, 1)
+    raw = tmp_path / "raw"
+    for day in (26, 27, 28):
+        _save(raw, f"2026-12-{day}T17:00:00.123456", n_videos=3)
+    first = daily.sync(warehouse, archive_root=raw, models_dir=models)
+    assert len(first["loaded"]) == 3
+    assert first["models_registered"] == ["chartday-dummy-1"]
+    assert "scored" in first["scoring"]
+    assert daily.sync(warehouse, archive_root=raw, models_dir=models)["loaded"] == {}
 
-
-@pytest.mark.db
-def test_daily_run_flags_a_short_chart_after_loading_it(warehouse, tmp_path):
-    with mock_client(3) as client, pytest.raises(daily.IncompleteChartError):
-        daily.run(
-            warehouse, client, max_videos=10, archive_root=tmp_path, models_dir=tmp_path / "m"
-        )
-    assert warehouse.execute("SELECT row_count FROM core.snapshot_batch").fetchone() == (3,)
-    assert len(daily.archived_pulls(tmp_path)) == 1
+    # A later pull of a day that is already loaded replaces it.
+    newer = _save(raw, "2026-12-28T20:00:00", n_videos=2)
+    assert list(daily.sync(warehouse, archive_root=raw, models_dir=models)["loaded"]) == [
+        newer.name
+    ]
+    counts = warehouse.execute(
+        "SELECT snapshot_date::text, row_count FROM core.snapshot_batch ORDER BY 1"
+    ).fetchall()
+    assert counts == [("2026-12-26", 3), ("2026-12-27", 3), ("2026-12-28", 2)]

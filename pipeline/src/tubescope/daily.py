@@ -1,4 +1,8 @@
-"""The daily job: pull today's chart, archive it, load it, refresh views and score new videos.
+"""The daily job, in two independent halves.
+
+``fetch`` pulls today's chart and archives it, without needing a database: YouTube only shows
+the current chart, so a day that isn't saved is gone. ``sync`` then loads every archived day the
+warehouse is missing, so a database outage delays data but never loses it.
 
 Raw API responses are archived as gzipped JSON under ``data/raw/api/<region>/<year>/`` so the
 warehouse can always be rebuilt from files (``tubescope bootstrap`` reloads them).
@@ -10,7 +14,7 @@ import gzip
 import json
 import logging
 import math
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import psycopg
@@ -21,10 +25,6 @@ from .youtube import YouTubeClient
 log = logging.getLogger(__name__)
 
 COMPLETE_SHARE = 0.9  # must match analytics.snapshot_coverage
-
-
-class IncompleteChartError(RuntimeError):
-    """Today's chart was loaded but has fewer rows than a complete day needs."""
 
 
 def pull(client: YouTubeClient, region: str, max_videos: int = 200) -> dict:
@@ -64,6 +64,51 @@ def archived_pulls(root: Path = config.API_ARCHIVE_DIR) -> list[Path]:
     return sorted(root.glob("*/*/*.json.gz"), key=lambda p: p.name.split("_", 1)[-1])
 
 
+def archive_time(path: Path) -> datetime:
+    """Capture time from an archive file name, to the second."""
+    stamp = path.name.split("_", 1)[-1].removesuffix(".json.gz")
+    return datetime.strptime(stamp, "%Y-%m-%dT%H-%M-%SZ").replace(tzinfo=UTC)
+
+
+def is_complete(row_count: int, chart_size: int) -> bool:
+    return row_count >= math.ceil(COMPLETE_SHARE * chart_size)
+
+
+def saved_today(root: Path, region: str, now: datetime) -> Path | None:
+    """Today's archived pull (UTC day) if there is one holding a complete chart."""
+    for path in reversed(archived_pulls(root)):
+        if path.parent.parent.name == region and archive_time(path).date() == now.date():
+            payload = read_archive(path)
+            if is_complete(len(payload["videos"]), payload["chart_size"]):
+                return path
+    return None
+
+
+def fetch(
+    client: YouTubeClient,
+    *,
+    region: str = config.DEFAULT_REGION,
+    max_videos: int = 200,
+    archive_root: Path = config.API_ARCHIVE_DIR,
+    now: datetime | None = None,
+) -> dict:
+    """Pull and archive today's chart unless a complete one is already saved."""
+    existing = saved_today(archive_root, region, now or datetime.now(UTC))
+    if existing:
+        return {"pulled": False, "complete": True, "archive": existing.name}
+    payload = pull(client, region, max_videos)
+    path = archive(payload, archive_root)
+    rows = len(payload["videos"])
+    return {
+        "pulled": True,
+        "complete": is_complete(rows, max_videos),
+        "archive": path.name,
+        "captured_at": payload["captured_at"],
+        "row_count": rows,
+        "chart_size": max_videos,
+    }
+
+
 def load_payload(conn: psycopg.Connection, payload: dict) -> dict:
     bundle = sources.api_bundle(
         payload["videos"],
@@ -78,45 +123,39 @@ def load_payload(conn: psycopg.Connection, payload: dict) -> dict:
     return db.load_bundle(conn, bundle)
 
 
-def chart_status(conn: psycopg.Connection, region: str, day: date) -> dict:
-    row = conn.execute(
-        """
-        SELECT row_count, chart_size FROM core.snapshot_batch
-        WHERE region = %s AND snapshot_date = %s
-        """,
-        [region, day],
-    ).fetchone()
-    if row is None:
-        return {"snapshot_date": day.isoformat(), "row_count": 0, "complete": False}
-    row_count, chart_size = row
-    return {
-        "snapshot_date": day.isoformat(),
-        "row_count": row_count,
-        "chart_size": chart_size,
-        "complete": row_count >= math.ceil(COMPLETE_SHARE * chart_size),
+def missing_pulls(conn: psycopg.Connection, root: Path = config.API_ARCHIVE_DIR) -> list[Path]:
+    """The newest archived pull of each day that the warehouse lacks or holds an older copy of."""
+    loaded = {
+        (region, day): captured_at
+        for region, day, captured_at in conn.execute(
+            "SELECT region, snapshot_date, captured_at FROM core.snapshot_batch"
+        )
     }
+    newest = {(p.parent.parent.name, archive_time(p).date()): p for p in archived_pulls(root)}
+    return [
+        path
+        for key, path in newest.items()
+        if loaded.get(key) is None or loaded[key].replace(microsecond=0) < archive_time(path)
+    ]
 
 
-def run(
+def sync(
     conn: psycopg.Connection,
-    client: YouTubeClient,
     *,
     region: str = config.DEFAULT_REGION,
-    max_videos: int = 200,
-    archive_root: Path | None = config.API_ARCHIVE_DIR,
+    archive_root: Path = config.API_ARCHIVE_DIR,
     models_dir: Path | None = None,
+    include_training_period: bool = False,
 ) -> dict:
-    """Run the whole job. Raises IncompleteChartError after loading if the chart is short."""
+    """Bring a warehouse up to date with the repository: data, views, models and predictions."""
     from .ml import registry
 
     report: dict = {"migrations_applied": db.migrate(conn)}
-    payload = pull(client, region, max_videos)
-    report["captured_at"] = payload["captured_at"]
-    if archive_root is not None:
-        report["archived_to"] = str(archive(payload, archive_root))
-    report["loaded"] = load_payload(conn, payload)
+    report["loaded"] = {
+        path.name: load_payload(conn, read_archive(path))
+        for path in missing_pulls(conn, archive_root)
+    }
     report["views_built"] = len(db.rebuild_views(conn))
-
     report["models_registered"] = registry.sync_artifacts(conn, models_dir or registry.MODELS_DIR)
     try:
         version_id, uri = registry.latest_model(conn, "chartday")
@@ -125,36 +164,24 @@ def run(
     else:
         report["scoring"] = {
             "model_version_id": version_id,
-            **registry.score(conn, version_id, uri, region=region),
+            **registry.score(
+                conn,
+                version_id,
+                uri,
+                region=region,
+                include_training_period=include_training_period,
+            ),
         }
-
-    day = datetime.fromisoformat(payload["captured_at"]).astimezone(UTC).date()
-    report["chart"] = chart_status(conn, region, day)
-    if not report["chart"]["complete"]:
-        raise IncompleteChartError(
-            f"{region} chart for {day} has {report['chart']['row_count']} rows; "
-            f"a complete day needs {math.ceil(COMPLETE_SHARE * max_videos)}"
-        )
     return report
 
 
-def step_summary(report: dict) -> str:
-    """Markdown for the GitHub Actions run page."""
-    loaded = report.get("loaded", {})
-    chart = report.get("chart", {})
-    scoring = report.get("scoring")
-    scored = scoring.get("scored") if isinstance(scoring, dict) else scoring
-    lines = [
-        "## TubeScope daily pull",
-        "",
-        "| | |",
-        "|---|---|",
-        f"| Captured | {report.get('captured_at')} |",
-        f"| Chart rows | {chart.get('row_count')} of {chart.get('chart_size')} |",
-        f"| Complete day | {'yes' if chart.get('complete') else 'no'} |",
-        f"| Videos / channels loaded | {loaded.get('videos')} / {loaded.get('channels')} |",
-        f"| New videos scored | {scored} |",
-        f"| Models registered this run | {', '.join(report.get('models_registered', [])) or '-'} |",
-        "",
-    ]
-    return "\n".join(lines)
+def outage_reason(error: psycopg.OperationalError) -> str:
+    """Why the warehouse is unreachable, without the host or user that psycopg includes."""
+    text = str(error)
+    if "exceeded the quota" in text or "compute time" in text:
+        return "the hosted database has used up its free allowance for this billing period"
+    if "timeout" in text or "timed out" in text:
+        return "the connection timed out"
+    if "authentication" in text:
+        return "the database rejected the credentials"
+    return "the database is unreachable"

@@ -9,7 +9,9 @@ import os
 import sys
 from pathlib import Path
 
-from . import config, daily, db, sources
+import psycopg
+
+from . import config, daily, db, snapshot, sources
 from .youtube import YouTubeClient
 
 log = logging.getLogger("tubescope")
@@ -69,28 +71,58 @@ def _cmd_load_api_archive(args: argparse.Namespace) -> dict:
     return results
 
 
-def _cmd_daily(args: argparse.Namespace) -> dict:
-    with YouTubeClient(config.youtube_api_key()) as client, db.connect(args.database_url) as conn:
-        try:
-            report = daily.run(conn, client, region=args.region, max_videos=args.max_videos)
-        except daily.IncompleteChartError as exc:
-            log.error("%s", exc)
-            report = {"error": str(exc)}
-            _write_step_summary(report)
-            raise SystemExit(1) from None
-    _write_step_summary(report)
+def _cmd_fetch(args: argparse.Namespace) -> dict:
+    root = Path(args.archive_dir)
+    with YouTubeClient(config.youtube_api_key()) as client:
+        report = daily.fetch(
+            client, region=args.region, max_videos=args.max_videos, archive_root=root
+        )
+    manifest = snapshot.read_manifest() or {}
+    report["snapshot_stale"] = manifest.get("source_archive") != daily.archived_pulls(root)[-1].name
+    _write_outputs(report)
     return report
 
 
-def _write_step_summary(report: dict) -> None:
-    target = os.getenv("GITHUB_STEP_SUMMARY")
+def _cmd_sync(args: argparse.Namespace) -> dict:
+    try:
+        with db.connect(args.database_url) as conn:
+            return daily.sync(
+                conn,
+                region=args.region,
+                include_training_period=args.include_training_period,
+            )
+    except psycopg.OperationalError as exc:
+        # The full message names the host, and Actions logs are public.
+        raise SystemExit(f"warehouse not updated: {daily.outage_reason(exc)}") from None
+
+
+def _cmd_daily(args: argparse.Namespace) -> dict:
+    return {"fetch": _cmd_fetch(args), "sync": _cmd_sync(args)}
+
+
+def _cmd_snapshot(args: argparse.Namespace) -> dict:
+    pulls = daily.archived_pulls()
+    with db.connect(args.database_url) as conn:
+        report = snapshot.export(
+            conn,
+            Path(args.out),
+            url_prefix=args.url_prefix,
+            source_archive=pulls[-1].name if pulls else None,
+            manifest_path=Path(args.manifest),
+        )
+    _write_outputs({k: report[k] for k in ("file", "data_through")})
+    return report
+
+
+def _write_outputs(values: dict) -> None:
+    """Expose simple values to later GitHub Actions steps."""
+    target = os.getenv("GITHUB_OUTPUT")
     if not target:
         return
     with open(target, "a", encoding="utf-8") as handle:
-        if "error" in report:
-            handle.write(f"## TubeScope daily pull failed\n\n{report['error']}\n")
-        else:
-            handle.write(daily.step_summary(report))
+        for key, value in values.items():
+            text = str(value).lower() if isinstance(value, bool) else str(value)
+            handle.write(f"{key}={text}\n")
 
 
 def _cmd_bootstrap(args: argparse.Namespace) -> dict:
@@ -180,12 +212,27 @@ def build_parser() -> argparse.ArgumentParser:
     archive.add_argument("paths", nargs="*", help=f"defaults to {config.API_ARCHIVE_DIR}")
     archive.set_defaults(func=_cmd_load_api_archive)
 
-    job = sub.add_parser(
-        "daily", help="scheduled job: ingest + archive, rebuild views, sync models, score"
-    )
-    job.add_argument("--region", default=config.DEFAULT_REGION)
-    job.add_argument("--max-videos", type=int, default=200)
-    job.set_defaults(func=_cmd_daily)
+    fetch = sub.add_parser("fetch", help="save today's chart to the archive (needs no database)")
+    sync = sub.add_parser("sync", help="load archived days a warehouse is missing, then score")
+    job = sub.add_parser("daily", help="fetch, then sync")
+    for command in (fetch, job):
+        command.add_argument("--max-videos", type=int, default=200)
+        command.add_argument("--archive-dir", default=str(config.API_ARCHIVE_DIR))
+    for command in (sync, job):
+        command.add_argument(
+            "--include-training-period",
+            action="store_true",
+            help="also score videos the model was trained on (stored as in_sample)",
+        )
+    for command, func in ((fetch, _cmd_fetch), (sync, _cmd_sync), (job, _cmd_daily)):
+        command.add_argument("--region", default=config.DEFAULT_REGION)
+        command.set_defaults(func=func)
+
+    snap = sub.add_parser("snapshot", help="export the data file the website reads")
+    snap.add_argument("--out", default=str(config.REPO_ROOT / "build" / "snapshot"))
+    snap.add_argument("--manifest", default=str(config.SNAPSHOT_MANIFEST))
+    snap.add_argument("--url-prefix", default="file:", help="where the file will be published")
+    snap.set_defaults(func=_cmd_snapshot)
 
     feature_sets = ["prepublish", "chartday"]
     train = sub.add_parser("train", help="train, evaluate and register models")

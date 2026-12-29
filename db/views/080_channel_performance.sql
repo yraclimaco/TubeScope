@@ -19,7 +19,8 @@ WITH per_channel AS (
     FROM analytics.video_features
     GROUP BY region, first_chart_size, channel_id
 ),
-prior AS (
+-- MATERIALIZED: otherwise Postgres may recompute this average once per channel.
+prior AS MATERIALIZED (
     SELECT
         region,
         chart_size,

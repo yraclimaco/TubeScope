@@ -1,18 +1,25 @@
-# Pulls the US most-popular chart once a day into the hosted warehouse, archives the raw API
-# response in the repository, and scores newly charted videos with the latest chartday model.
+# Saves the US most-popular chart once a day and refreshes everything built on it.
 #
-# Needs repository secrets DATABASE_URL (hosted Postgres) and YOUTUBE_API_KEY.
+# Order matters. YouTube only shows the current chart, so the raw pull is committed before any
+# database is touched. The website's snapshot is then built in a throwaway Postgres inside this
+# job, from the files in this repository. The hosted warehouse is updated last and may fail
+# (free-tier quota, outage) without affecting the site; the next good run loads what it missed.
+#
+# Needs repository secrets YOUTUBE_API_KEY and DATABASE_URL (hosted Postgres).
 # Scheduled workflows only run from the default branch.
 name: Daily chart pull
 
 on:
   schedule:
-    # 17:17 UTC every day. A fixed time keeps "on the chart the next day" comparable.
-    - cron: "17 17 * * *"
+    # GitHub can start scheduled runs hours late, which used to skip whole days. The first of
+    # these to run on a UTC day does the work; the others see it is done and stop.
+    - cron: "37 5 * * *"
+    - cron: "37 11 * * *"
+    - cron: "37 17 * * *"
   workflow_dispatch:
 
 permissions:
-  contents: write  # to commit the raw archive
+  contents: write  # commit the archive and manifest, publish the snapshot release
 
 concurrency:
   group: daily-pull
@@ -22,28 +29,93 @@ jobs:
   pull:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: tubescope
+          POSTGRES_PASSWORD: tubescope
+          POSTGRES_DB: tubescope
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U tubescope"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main  # not the commit at trigger time: a queued run must see today's archive
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked --no-dev
 
-      - name: Ingest, rebuild views, score
+      - name: Save today's chart
+        id: fetch
+        env:
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+        run: uv run --no-sync tubescope -v fetch
+
+      - name: Commit raw archive
+        if: steps.fetch.outputs.pulled == 'true'
+        run: |
+          .github/scripts/commit-and-push.sh data/raw/api "data: daily chart pull $(date -u +%F)"
+
+      - name: Build website snapshot
+        id: snapshot
+        if: steps.fetch.outputs.snapshot_stale == 'true' || github.event_name == 'workflow_dispatch'
+        env:
+          DATABASE_URL: postgresql://tubescope:tubescope@localhost:5432/tubescope
+        run: |
+          tag="snapshots-$(date -u +%Y-%m)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          uv run --no-sync tubescope bootstrap > /dev/null
+          uv run --no-sync tubescope sync --include-training-period
+          uv run --no-sync tubescope snapshot --out build/snapshot \
+            --url-prefix "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag"
+
+      # The file goes up first; committing the manifest then points the site at it.
+      - name: Publish snapshot
+        if: steps.snapshot.outputs.file != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.snapshot.outputs.tag }}
+          FILE: ${{ steps.snapshot.outputs.file }}
+          DATA_THROUGH: ${{ steps.snapshot.outputs.data_through }}
+        run: |
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --latest=false \
+            --title "Website snapshots, ${TAG#snapshots-}" \
+            --notes "Daily data files the TubeScope site is built from. data/snapshot/manifest.json pins the current one."
+          gh release upload "$TAG" "$FILE"
+          .github/scripts/commit-and-push.sh data/snapshot "data: site snapshot through $DATA_THROUGH"
+
+      - name: Update hosted warehouse
+        id: warehouse
+        if: always() && (steps.fetch.outputs.pulled == 'true' || github.event_name == 'workflow_dispatch')
+        continue-on-error: true
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
-        run: uv run tubescope -v daily
+        run: uv run --no-sync tubescope -v sync
 
-      # Runs even if the chart check failed, so a short chart is still archived.
-      - name: Commit raw archive
+      - name: Report
         if: always()
+        env:
+          PULLED: ${{ steps.fetch.outputs.pulled }}
+          COMPLETE: ${{ steps.fetch.outputs.complete }}
+          ROWS: ${{ steps.fetch.outputs.row_count }}
+          DATA_THROUGH: ${{ steps.snapshot.outputs.data_through }}
+          WAREHOUSE: ${{ steps.warehouse.outcome }}
         run: |
-          git add data/raw/api
-          if git diff --cached --quiet; then
-            echo "Nothing to commit"
-            exit 0
+          {
+            echo "## TubeScope daily pull"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| New chart saved | ${PULLED:-failed} ${ROWS:+($ROWS videos)} |"
+            echo "| Site snapshot through | ${DATA_THROUGH:-unchanged} |"
+            echo "| Hosted warehouse | ${WAREHOUSE:-skipped} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$WAREHOUSE" = failure ]; then
+            echo "::warning title=Hosted warehouse not updated::The site is unaffected. The next successful run loads the missing days."
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "data: daily chart pull $(date -u +%F) [skip ci]"
-          git pull --rebase --autostash
-          git push
+          if [ "$COMPLETE" = false ]; then
+            echo "::error title=Incomplete chart::YouTube returned $ROWS videos. The partial day is saved and a later run will retry."
+            exit 1
+          fi

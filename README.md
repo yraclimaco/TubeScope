@@ -15,6 +15,7 @@
 | `web/` | Next.js site: dashboards, model page, what-if simulator, SQL lab ([details](web/README.md)) |
 | `pipeline/src/tubescope/` | Python package: source normalisers, YouTube API client, Postgres loader, CLI |
 | `db/migrations/` | Core warehouse schema (`core.*` facts and dimensions, `ml.*` model registry) |
+| `db/site/` | The queries behind the website's daily snapshot |
 | `db/views/` | Analytics layer (`analytics.*`): lifecycles, labels, benchmarks, leaderboards |
 | `data/raw/kaggle/` | US chart history from the Kaggle *YouTube Trending Videos (Global)* export, 2025-09-29 → 2025-11-19 (top 200 per day) |
 | `data/raw/api/` | Daily raw API pulls archived by the scheduled job (gzipped JSON) |
@@ -36,7 +37,7 @@ uv sync
 uv run tubescope bootstrap      # migrate, load all raw data, build analytics views
 ```
 
-Other commands: `migrate`, `views`, `load-kaggle`, `load-snapshots`, `ingest` (pulls today's
+Other commands: `migrate`, `views`, `load-kaggle`, `load-snapshots`, `fetch`, `sync` and `snapshot` (the daily job, below), `ingest` (pulls today's
 chart from the YouTube Data API), `train` (trains, evaluates and registers both models, about
 4 minutes) and `score` (writes probabilities for newly charted videos to `ml.prediction`).
 Run `uv run tubescope --help` for details.
@@ -64,21 +65,26 @@ uv run --extra api uvicorn tubescope.api:app --port 8000   # for the simulator
 
 ## Daily pipeline
 
-`.github/workflows/daily.yml` runs `tubescope daily` at 17:17 UTC every day:
+`.github/workflows/daily.yml` runs three times a day; the first run of each UTC day does the work
+and the others stop when they see it is done (GitHub can start scheduled runs hours late).
 
-1. Pulls the US top-200 most-popular chart and its channels from the YouTube Data API
-   (about 10 quota units of the 10,000 free daily units; transient errors are retried).
-2. Archives the raw response to `data/raw/api/US/<year>/` and commits it, so the warehouse can
-   always be rebuilt with `tubescope bootstrap`.
-3. Loads the day into the hosted Postgres warehouse and rebuilds the analytics views.
-4. Registers any committed model in `ml/models/` that the database doesn't know yet, then
-   scores newly charted videos with the latest `chartday` model.
-5. Fails the run if the chart came back with under 90% of its rows. The partial day is still
-   loaded and archived; the views treat it as incomplete.
+1. `tubescope fetch` pulls the US top-200 chart and its channels from the YouTube Data API (about
+   10 of the 10,000 free daily quota units) and commits the raw response to
+   `data/raw/api/US/<year>/`. No database is involved: YouTube only shows the current chart, so a
+   day that isn't saved is gone.
+2. A throwaway Postgres inside the job is filled from the repository's files
+   (`tubescope bootstrap`, a few seconds), videos are scored, and `tubescope snapshot` exports
+   the results of the queries in `db/site/` to one compressed file. It refuses to publish if a
+   section is empty, inconsistent, older or noticeably smaller than the last one.
+3. The file is attached to a monthly GitHub Release and `data/snapshot/manifest.json` is updated
+   to pin it by URL and SHA-256. That commit redeploys the website.
+4. `tubescope sync` loads the hosted warehouse with every archived day it is missing, rebuilds
+   the views and scores new videos. If the hosted database is down or over its free allowance,
+   the run shows a warning and the next good run catches up. The website never depends on it.
 
-Each run writes a summary to the Actions run page. Two views (`video_streaks`,
-`video_lifecycle`) are materialized for speed, so every load command rebuilds the views. `analytics.data_freshness` reports the
-latest chart day and recent completeness.
+The run fails visibly if YouTube returned under 90% of the chart; the partial day is saved and a
+later run retries. Two views (`video_streaks`, `video_lifecycle`) are materialized for speed, so
+every load command rebuilds the views.
 
 ### One-time setup
 
