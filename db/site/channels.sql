@@ -2,7 +2,9 @@
 -- views: analytics.channel_performance
 -- One row per channel, from the chart size it appears on most.
 SELECT DISTINCT ON (channel_id)
-  channel_id, channel_title, primary_category,
+  channel_id,
+  COALESCE(channel_title, 'Unknown channel') AS channel_title,
+  primary_category,
   charted_videos::int            AS charted_videos,
   labeled_videos::int            AS labelled,
   multiday_videos::int           AS multiday_videos,

@@ -79,6 +79,13 @@ def test_incomplete_or_shrinking_snapshots_are_rejected(loaded, small_sections):
         snapshot.validate(good, previous={"data_through": "2027-01-01", "counts": {"videos": 3}})
 
 
+def test_channels_without_a_name_get_a_placeholder(loaded, small_sections):
+    loaded.execute("UPDATE core.channel SET title = NULL")
+    built = snapshot.build(loaded)
+    snapshot.validate(built)
+    assert {v["channel_title"] for v in snapshot.records(built, "videos")} == {"Unknown channel"}
+
+
 def test_failed_export_leaves_the_published_manifest_alone(warehouse, tmp_path):
     manifest_path = tmp_path / "manifest.json"
     manifest_path.write_text("{}")

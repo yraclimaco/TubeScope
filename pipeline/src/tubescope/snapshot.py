@@ -84,6 +84,8 @@ def validate(snapshot: dict, *, previous: dict | None = None) -> None:
     videos = records(snapshot, "videos")
     if records(snapshot, "overview-kpis")[0]["videos"] < len(videos):
         raise SnapshotError("more charted videos than videos in the warehouse")
+    if any(not v["title"] or not v["channel_title"] for v in videos):
+        raise SnapshotError("a video has no title or channel name")
     known = {v["video_id"] for v in videos}
     if not known <= {row["video_id"] for row in records(snapshot, "video-days")}:
         raise SnapshotError("some charted videos have no daily rows")

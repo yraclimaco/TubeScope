@@ -4,7 +4,7 @@ SELECT
   l.video_id,
   v.title,
   ch.channel_id,
-  ch.title                          AS channel_title,
+  COALESCE(ch.title, 'Unknown channel') AS channel_title,
   c.name                            AS category,
   v.published_at::text              AS published_at,
   v.duration_sec::int               AS duration_sec,

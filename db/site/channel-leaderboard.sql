@@ -4,7 +4,7 @@
 -- so a channel with one lucky video can't top the board.
 SELECT
   channel_id,
-  channel_title,
+  COALESCE(channel_title, 'Unknown channel') AS channel_title,
   primary_category,
   charted_videos::int,
   labeled_videos::int        AS labelled,
