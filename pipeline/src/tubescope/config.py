@@ -14,6 +14,8 @@ API_SNAPSHOT_DIR = DATA_DIR / "raw" / "api_snapshots"
 API_ARCHIVE_DIR = DATA_DIR / "raw" / "api"
 MIGRATIONS_DIR = REPO_ROOT / "db" / "migrations"
 VIEWS_DIR = REPO_ROOT / "db" / "views"
+SITE_QUERIES_DIR = REPO_ROOT / "db" / "site"
+SNAPSHOT_MANIFEST = DATA_DIR / "snapshot" / "manifest.json"
 
 DEFAULT_DATABASE_URL = "postgresql://localhost:5432/tubescope"
 DEFAULT_REGION = "US"
