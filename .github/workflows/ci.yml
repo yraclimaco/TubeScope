@@ -33,19 +33,45 @@ jobs:
       - name: Test
         run: uv run pytest -q
 
+  # Builds the site from a real snapshot of the repository's data and serves every page with no
+  # database configured, which is how it runs in production.
   web:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: tubescope
+          POSTGRES_PASSWORD: tubescope
+          POSTGRES_DB: tubescope
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U tubescope"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Build a snapshot
+        env:
+          DATABASE_URL: postgresql://tubescope:tubescope@localhost:5432/tubescope
+        run: |
+          uv sync --locked --no-dev
+          uv run --no-sync tubescope bootstrap > /dev/null
+          uv run --no-sync tubescope sync --include-training-period > /dev/null
+          uv run --no-sync tubescope snapshot --out build/snapshot --manifest build/manifest.json > /dev/null
+          echo "SNAPSHOT_FILE=$(ls "$PWD"/build/snapshot/*.json.gz)" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
-      - run: npm run sync-data
-      - name: Typecheck
-        run: npm run typecheck
+        working-directory: web
+      - run: npm test
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+      - run: npm run typecheck
+        working-directory: web
+      - run: npm run test:smoke
+        working-directory: web

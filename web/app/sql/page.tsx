@@ -79,6 +79,10 @@ export default function SqlLab() {
 
           <section id="site-queries" className="scroll-mt-24 space-y-4 pt-6">
             <h2 data-reveal className="text-lg font-semibold tracking-tight text-ink">Queries used by this site</h2>
+            <p data-reveal className="text-sm leading-relaxed text-ink-2">
+              Once a day, after the new chart is loaded, these run against the views above and their
+              results are saved as the data file this site reads.
+            </p>
             {ALL_QUERIES.map((q) => (
               <div key={q.id} data-reveal className="card p-5">
                 <p className="text-sm font-medium text-ink">{q.title}</p>

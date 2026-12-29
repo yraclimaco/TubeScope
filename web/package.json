@@ -10,7 +10,9 @@
     "prebuild": "npm run sync-data",
     "build": "next build",
     "start": "next start",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/feed.test.ts",
+    "test:smoke": "node --test tests/smoke.test.mjs"
   },
   "dependencies": {
     "@gsap/react": "2.1.2",
@@ -18,7 +20,6 @@
     "gsap": "3.15.1",
     "lenis": "1.3.27",
     "next": "16.4.6",
-    "postgres": "3.4.9",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "server-only": "0.0.1",

@@ -9,38 +9,25 @@ import { Panel } from "@/components/panel";
 import { VideoRow } from "@/components/video-card";
 import { categoryColor } from "@/lib/categories";
 import { compact, longDate, pct, shortDate } from "@/lib/format";
-import { observedDays, run, upNext, videoDays, videoDetail, videoPrediction, type FeedVideo } from "@/lib/queries";
+import { card, upNext } from "@/lib/feed";
+import { siteQuery } from "@/lib/queries";
+import { allVideos, findVideo, rows, videoExtras, type Video, type VideoExtras } from "@/lib/snapshot";
 import { duration, thumb } from "@/lib/video";
 
-export const revalidate = 3600;
-
-type Detail = {
-  video_id: string; title: string; published_at: string; category_id: number | null;
-  duration_sec: number | null; description: string | null;
-  channel_id: string; channel_title: string; category: string | null;
-  first_chart_date: string; last_chart_date: string; first_streak_days: number;
-  total_days_on_chart: number; n_streaks: number; first_chart_size: number;
-  best_chart_position: number | null; label_observable: boolean; is_multiday: boolean;
-  left_truncated: boolean; right_censored: boolean; first_day_views: number | null;
-  peak_views: number | null; engagement: number | null;
-};
-type Day = { day: string; position: number | null; views: number | null; views_per_day: number | null };
-
-async function load(id: string) {
-  const [[detail], days, [prediction]] = await Promise.all([
-    run<Detail>(videoDetail, [id]),
-    run<Day>(videoDays, [id]),
-    run<{ probability: number; in_sample: boolean; model: string; threshold: number }>(videoPrediction, [id]),
-  ]);
-  return { detail, days, prediction };
+// Built on first visit, then served from the cache until the next daily deploy. The videos at the
+// top of the home feed are ready in advance.
+export async function generateStaticParams() {
+  return (await allVideos()).slice(0, 48).map((v) => ({ id: v.video_id }));
 }
 
+type Day = VideoExtras["days"][number];
+
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
-  const { detail } = await load((await params).id);
+  const detail = await findVideo((await params).id);
   return { title: detail?.title ?? "Video" };
 }
 
-function outcome(d: Detail): { label: string; note: string; tone: "good" | "plain" | "unknown" } {
+function outcome(d: Video): { label: string; note: string; tone: "good" | "plain" | "unknown" } {
   if (d.left_truncated)
     return { label: "Not labelled", tone: "unknown", note: "It may have charted before the data starts, so its first run can't be measured." };
   if (!d.label_observable)
@@ -88,12 +75,15 @@ function ChartRun({ days, observed, first, last }: { days: Day[]; observed: stri
 }
 
 export default async function VideoPage({ params }: { params: Promise<{ id: string }> }) {
-  const { detail, days, prediction } = await load((await params).id);
+  const detail = await findVideo((await params).id);
   if (!detail) notFound();
-  const [related, observed] = await Promise.all([
-    run<FeedVideo>(upNext, [detail.video_id, detail.channel_id, detail.category_id ?? -1]),
-    run<{ day: string }>(observedDays, [detail.first_chart_date, detail.last_chart_date]),
+  const [{ description, days, prediction }, catalogue, captured] = await Promise.all([
+    videoExtras(detail.video_id),
+    allVideos(),
+    rows<{ day: string }>("observed-days"),
   ]);
+  const related = upNext(catalogue, detail).map(card);
+  const observed = captured.filter((o) => o.day >= detail.first_chart_date && o.day <= detail.last_chart_date);
   const result = outcome(detail);
   const start = days[0] ? toTime(days[0].day) : 0;
   const views = days
@@ -120,7 +110,7 @@ export default async function VideoPage({ params }: { params: Promise<{ id: stri
         <h1 data-reveal className="text-xl font-bold leading-snug text-ink sm:text-[22px]">{detail.title}</h1>
 
         <div data-reveal className="flex flex-wrap items-center justify-between gap-3">
-          <Link href={`/?channel=${encodeURIComponent(detail.channel_id)}`} className="flex items-center gap-3">
+          <Link prefetch={false} href={`/?channel=${encodeURIComponent(detail.channel_id)}`} className="flex items-center gap-3">
             <ChannelAvatar name={detail.channel_title} id={detail.channel_id} size={40} />
             <span>
               <span className="block font-semibold text-ink">{detail.channel_title}</span>
@@ -131,7 +121,7 @@ export default async function VideoPage({ params }: { params: Promise<{ id: stri
             </span>
           </Link>
           <div className="flex items-center gap-2">
-            <Link href={`/?channel=${encodeURIComponent(detail.channel_id)}`}
+            <Link prefetch={false} href={`/?channel=${encodeURIComponent(detail.channel_id)}`}
               className="rounded-full bg-ink px-4 py-2 text-sm font-medium text-bg transition-opacity hover:opacity-90">
               Channel videos
             </Link>
@@ -145,7 +135,7 @@ export default async function VideoPage({ params }: { params: Promise<{ id: stri
         {/* The "description box": analytics summary first, the video's own description folded below. */}
         <section data-reveal className="rounded-xl bg-surface-2 p-4 text-sm">
           <p className="font-semibold text-ink">
-            {compact(detail.peak_views)} views at peak · {detail.total_days_on_chart} day{detail.total_days_on_chart === 1 ? "" : "s"} on chart · first charted {longDate(detail.first_chart_date)}
+            {compact(detail.peak_views)} views at peak · {detail.days} day{detail.days === 1 ? "" : "s"} on chart · first charted {longDate(detail.first_chart_date)}
           </p>
           <div className="mt-4 grid gap-4 sm:grid-cols-3">
             <div>
@@ -170,22 +160,22 @@ export default async function VideoPage({ params }: { params: Promise<{ id: stri
               </p>
             </div>
           </div>
-          {detail.description && (
+          {description && (
             <details className="group mt-4">
               <summary className="cursor-pointer list-none font-semibold text-ink">
                 <span className="group-open:hidden">…more</span>
                 <span className="hidden group-open:inline">Show less</span>
               </summary>
-              <p className="mt-3 whitespace-pre-line break-words text-ink-2">{detail.description}</p>
+              <p className="mt-3 whitespace-pre-line break-words text-ink-2">{description}</p>
             </details>
           )}
         </section>
 
-        <Panel title="Chart run" subtitle="Every calendar day between its first and last appearance." query={observedDays}>
+        <Panel title="Chart run" subtitle="Every calendar day between its first and last appearance." query={siteQuery("observed-days")}>
           <ChartRun days={days} observed={observed.map((o) => o.day)} first={detail.first_chart_date} last={detail.last_chart_date} />
         </Panel>
 
-        <Panel title="Views while on the chart" subtitle="Total views at each daily capture." query={videoDays}>
+        <Panel title="Views while on the chart" subtitle="Total views at each daily capture." query={siteQuery("video-days")}>
           {views.length > 1 ? (
             <LineChart area series={[{ key: "views", label: "Views", color: "var(--series-1)", points: views }]}
               yFormat="compact" xFormat="day" xLabel="Day on chart" />

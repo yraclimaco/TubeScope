@@ -4,7 +4,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useState } from "react";
 import { compact, shortDate } from "@/lib/format";
-import type { FeedVideo } from "@/lib/queries";
+import type { FeedVideo } from "@/lib/feed";
 import { duration, thumb } from "@/lib/video";
 import { ChannelAvatar } from "./avatar";
 
@@ -34,7 +34,7 @@ export function VideoCard({ v }: { v: FeedVideo }) {
   const length = duration(v.duration_sec);
   return (
     <article className="group">
-      <Link href={`/videos/${v.video_id}`} className="block">
+      <Link prefetch={false} href={`/videos/${v.video_id}`} className="block">
         <div className="relative aspect-video overflow-hidden rounded-xl bg-surface-2 transition-[border-radius] duration-300 group-hover:rounded-none">
           <Thumbnail id={v.video_id} title={v.title} className="transition-transform duration-500 ease-out group-hover:scale-[1.04]" />
           <RunBadge v={v} />
@@ -46,14 +46,14 @@ export function VideoCard({ v }: { v: FeedVideo }) {
         </div>
       </Link>
       <div className="mt-3 flex gap-3">
-        <Link href={`/?channel=${encodeURIComponent(v.channel_id)}`} aria-label={`${v.channel_title}'s videos`}>
+        <Link prefetch={false} href={`/?channel=${encodeURIComponent(v.channel_id)}`} aria-label={`${v.channel_title}'s videos`}>
           <ChannelAvatar name={v.channel_title} id={v.channel_id} />
         </Link>
         <div className="min-w-0">
-          <Link href={`/videos/${v.video_id}`}>
+          <Link prefetch={false} href={`/videos/${v.video_id}`}>
             <h3 className="line-clamp-2 text-[15px] font-medium leading-snug text-ink">{v.title}</h3>
           </Link>
-          <Link href={`/?channel=${encodeURIComponent(v.channel_id)}`}
+          <Link prefetch={false} href={`/?channel=${encodeURIComponent(v.channel_id)}`}
             className="mt-1 block truncate text-sm text-ink-3 transition-colors hover:text-ink-2">
             {v.channel_title}
           </Link>
@@ -70,7 +70,7 @@ export function VideoCard({ v }: { v: FeedVideo }) {
 export function VideoRow({ v }: { v: FeedVideo }) {
   const length = duration(v.duration_sec);
   return (
-    <Link href={`/videos/${v.video_id}`} className="group flex gap-2.5">
+    <Link prefetch={false} href={`/videos/${v.video_id}`} className="group flex gap-2.5">
       <div className="relative aspect-video w-[168px] shrink-0 overflow-hidden rounded-lg bg-surface-2">
         <Thumbnail id={v.video_id} title={v.title} className="transition-transform duration-500 group-hover:scale-[1.05]" />
         {length && (

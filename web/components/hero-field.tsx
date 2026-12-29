@@ -4,16 +4,10 @@ import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
+import { decodeHero } from "@/lib/hero";
 import { prefersReducedMotion } from "./motion";
 
 gsap.registerPlugin(ScrollTrigger);
-
-export interface HeroPoint {
-  day: number;
-  lane: number; // index into lanes
-  days: number;
-  stayed: boolean;
-}
 
 const VERTEX = /* glsl */ `
   uniform float uProgress;
@@ -52,11 +46,12 @@ const FRAGMENT = /* glsl */ `
  * Every labelled video as a particle: x = first chart day, lane = category, brightness and size =
  * days on the chart. Videos that stayed glow; one-day videos are faint. Pauses off-screen.
  */
-export function HeroField({ points, lanes, colors }: { points: HeroPoint[]; lanes: string[]; colors: string[] }) {
+export function HeroField({ points: encoded, lanes, colors }: { points: string; lanes: string[]; colors: string[] }) {
   const mount = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const el = mount.current;
+    const points = decodeHero(encoded);
     if (!el || points.length === 0) return;
     let renderer: THREE.WebGLRenderer;
     try {
@@ -74,7 +69,7 @@ export function HeroField({ points, lanes, colors }: { points: HeroPoint[]; lane
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 200);
 
-    const maxDay = Math.max(...points.map((p) => p.day), 1);
+    const maxDay = points.reduce((most, p) => Math.max(most, p.day), 1);
     const span = 64;
     const laneGap = 3.4;
     const n = points.length;
@@ -218,7 +213,7 @@ export function HeroField({ points, lanes, colors }: { points: HeroPoint[]; lane
       renderer.dispose();
       renderer.domElement.remove();
     };
-  }, [points, lanes, colors]);
+  }, [encoded, lanes, colors]);
 
   return <div ref={mount} className="absolute inset-0" aria-hidden />;
 }

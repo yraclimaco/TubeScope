@@ -52,7 +52,7 @@ export function ChipBar({ chips }: { chips: Chip[] }) {
       <div ref={track} className="no-scrollbar flex gap-3 overflow-x-auto py-3">
         {chips.map((chip) => [
           chip.divider ? <span key={`${chip.label}-divider`} aria-hidden className="my-1 w-px shrink-0 bg-border-strong" /> : null,
-          <Link key={chip.label} href={chip.href} scroll={false} aria-current={chip.active ? "true" : undefined}
+          <Link key={chip.label} prefetch={false} href={chip.href} scroll={false} aria-current={chip.active ? "true" : undefined}
             className={`shrink-0 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
               chip.active ? "bg-ink text-bg" : "bg-surface-2 text-ink hover:bg-surface-3"
             }`}>

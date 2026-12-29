@@ -2,13 +2,12 @@ import type { Metadata } from "next";
 import { Reveal } from "@/components/motion";
 import { PageHeader } from "@/components/panel";
 import { Simulator, type Defaults } from "@/components/simulator";
-import { run, simulatorDefaults } from "@/lib/queries";
+import { rows } from "@/lib/snapshot";
 
-export const revalidate = 3600;
 export const metadata: Metadata = { title: "Simulator" };
 
 export default async function SimulatorPage() {
-  const [defaults] = await run<Defaults>(simulatorDefaults);
+  const [defaults] = await rows<Defaults>("simulator-defaults");
   return (
     <Reveal className="mx-auto max-w-6xl pt-4 ">
       <PageHeader eyebrow="What-if simulator" title="Plan a video, see its odds">

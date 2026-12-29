@@ -112,7 +112,7 @@ export function Leaderboard({ rows, overall }: { rows: ChannelRow[]; overall: nu
             <span className="text-ink-3 tabular-nums">{i + 1}</span>
             <span className="flex min-w-0 items-center gap-2">
               <ChannelAvatar name={r.channel_title} id={r.channel_id} size={28} />
-              <Link href={`/?channel=${encodeURIComponent(r.channel_id)}`} className="truncate text-ink hover:underline">
+              <Link prefetch={false} href={`/?channel=${encodeURIComponent(r.channel_id)}`} className="truncate text-ink hover:underline">
                 {r.channel_title}
               </Link>
               <span className="hidden items-center gap-1 truncate text-xs text-ink-3 sm:inline-flex">

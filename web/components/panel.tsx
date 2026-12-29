@@ -1,5 +1,5 @@
 import Link from "next/link";
-import type { Query } from "@/lib/queries";
+import type { SiteQuery } from "@/lib/queries";
 import { SqlBlock } from "./sql-block";
 import { SqlDrawer } from "./sql-drawer";
 
@@ -12,7 +12,7 @@ export function Panel({
 }: {
   title: string;
   subtitle?: React.ReactNode;
-  query?: Pick<Query<unknown[]>, "text" | "views">;
+  query?: Pick<SiteQuery, "text" | "views">;
   children: React.ReactNode;
   className?: string;
 }) {

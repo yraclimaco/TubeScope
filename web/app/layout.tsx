@@ -1,9 +1,10 @@
 import type { Metadata } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
 import Script from "next/script";
+import { StaleNotice } from "@/components/freshness";
 import { Shell, type SidebarChannel } from "@/components/shell";
 import { SmoothScroll, Spotlight } from "@/components/smooth";
-import { run, sidebarChannels } from "@/lib/queries";
+import { meta, rows } from "@/lib/snapshot";
 import "./globals.css";
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap" });
@@ -18,18 +19,22 @@ export const metadata: Metadata = {
 // Adds .js-motion before first paint so GSAP-revealed elements don't flash.
 const motionBoot = `try{if(!matchMedia('(prefers-reduced-motion: reduce)').matches)document.documentElement.classList.add('js-motion')}catch(e){}`;
 
-export const revalidate = 3600;
-
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`${inter.variable} ${mono.variable}`} suppressHydrationWarning>
+      <head>
+        <link rel="preconnect" href="https://i.ytimg.com" />
+      </head>
       <body className="min-h-dvh">
         <Script id="motion-boot" strategy="beforeInteractive">
           {motionBoot}
         </Script>
         <SmoothScroll />
         <Spotlight />
-        <Shell channels={await run<SidebarChannel>(sidebarChannels).catch(() => [])}>{children}</Shell>
+        <Shell channels={(await rows<SidebarChannel>("sidebar-channels")).map(({ channel_id, channel_title }) => ({ channel_id, channel_title }))}>
+          <StaleNotice meta={await meta()} />
+          {children}
+        </Shell>
       </body>
     </html>
   );

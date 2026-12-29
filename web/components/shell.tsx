@@ -134,7 +134,7 @@ export function Shell({ channels, children }: { channels: SidebarChannel[]; chil
           <p className="px-3 pt-1 text-[15px] font-semibold text-ink">Top channels</p>
           <div className="space-y-0.5">
             {channels.map((c) => (
-              <Link key={c.channel_id} href={`/?channel=${encodeURIComponent(c.channel_id)}`}
+              <Link key={c.channel_id} prefetch={false} href={`/?channel=${encodeURIComponent(c.channel_id)}`}
                 className="flex h-10 items-center gap-4 rounded-xl px-3 text-sm text-ink-2 transition-colors hover:bg-surface-2">
                 <ChannelAvatar name={c.channel_title} id={c.channel_id} size={24} />
                 <span className="truncate">{c.channel_title}</span>

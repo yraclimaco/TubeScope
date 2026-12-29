@@ -6,9 +6,9 @@ import { RateDots } from "@/components/charts/rate-dots";
 import { StackedArea } from "@/components/charts/stacked-area";
 import { CATEGORY_COLOR, categoryColor, SERIES_ORDER } from "@/lib/categories";
 import { num, pct } from "@/lib/format";
-import { categoryBenchmarks, categoryShareOverTime, durationByCategory, publishTiming, run } from "@/lib/queries";
+import { siteQuery } from "@/lib/queries";
+import { rows } from "@/lib/snapshot";
 
-export const revalidate = 3600;
 export const metadata: Metadata = { title: "Categories" };
 
 type Bench = {
@@ -18,10 +18,10 @@ type Bench = {
 
 export default async function Categories() {
   const [bench, duration, timing, share] = await Promise.all([
-    run<Bench>(categoryBenchmarks),
-    run<{ category: string; bucket: string; labelled: number; rate: number | null; lift: number | null }>(durationByCategory),
-    run<{ dow: number; hour: number; labelled: number; rate: number | null }>(publishTiming),
-    run<{ day: string; category: string; share: number }>(categoryShareOverTime),
+    rows<Bench>("category-benchmarks"),
+    rows<{ category: string; bucket: string; labelled: number; rate: number | null; lift: number | null }>("duration-by-category"),
+    rows<{ dow: number; hour: number; labelled: number; rate: number | null }>("publish-timing"),
+    rows<{ day: string; category: string; share: number }>("category-share"),
   ]);
   const overall = bench[0]?.overall_rate ?? 0;
 
@@ -35,7 +35,7 @@ export default async function Categories() {
       <Panel
         title="Share of chart vs. staying power"
         subtitle={<>Categories with at least 30 labelled videos. The vertical line is the rate across all videos ({pct(overall)}).</>}
-        query={categoryBenchmarks}
+        query={siteQuery("category-benchmarks")}
       >
         <RateDots
           overall={overall}
@@ -49,7 +49,7 @@ export default async function Categories() {
       <Panel
         title="Who owns the chart, day by day"
         subtitle="Share of each day's top-200 chart by category. Gaming fills most of the list every day."
-        query={categoryShareOverTime}
+        query={siteQuery("category-share")}
       >
         <StackedArea rows={share} series={SERIES_ORDER} colors={CATEGORY_COLOR} />
       </Panel>
@@ -58,7 +58,7 @@ export default async function Categories() {
         <Panel
           title="Does length matter within a category?"
           subtitle="Each cell compares a length bucket's staying rate with its own category's average (1.0× = no difference). Hatched cells have fewer than 30 labelled videos."
-          query={durationByCategory}
+          query={siteQuery("duration-by-category")}
         >
           <DurationLiftHeatmap rows={duration} />
           <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-ink-3">
@@ -77,12 +77,12 @@ export default async function Categories() {
       <Panel
         title="When were staying videos published?"
         subtitle="Staying rate by publish weekday and hour, US Pacific time. Brighter is higher. Hatched cells have fewer than 20 labelled videos; treat single cells as noisy."
-        query={publishTiming}
+        query={siteQuery("publish-timing")}
       >
         <TimingHeatmap rows={timing} />
       </Panel>
 
-      <Panel title="Category table" subtitle="The numbers behind the chart above." query={categoryBenchmarks}>
+      <Panel title="Category table" subtitle="The numbers behind the chart above." query={siteQuery("category-benchmarks")}>
         <div className="scrollbar-thin -mx-2 overflow-x-auto">
           <table className="w-full min-w-[640px] text-left text-sm">
             <thead className="text-xs text-ink-3">
